@@ -1,0 +1,59 @@
+# ============================================================
+# Multi-Agent POC Configuration
+# ============================================================
+
+# --- Router / 管家設定 ---
+router:
+  primary:
+    base_url: "http://10.0.0.16:11434"
+    model: "qwen3.6:27b"
+  fallback:
+    base_url: "http://10.0.0.34:11437"
+    model: "gemma4:26b-210k-p4"
+  temperature: 0.1
+
+# --- CLI Agent 定義（雲端工具）---
+agents:
+  claude:
+    display_name: "Claude"
+    cli_command: "claude"
+    cli_args: ["-p"]
+    description: "Anthropic Claude Code — 擅長程式撰寫、除錯、架構設計"
+
+  gemini:
+    display_name: "Gemini"
+    cli_command: "gemini"
+    cli_args: ["-p"]
+    description: "Google Gemini CLI — 擅長分析、研究、資料處理、後端"
+
+  codex:
+    display_name: "Codex"
+    cli_command: "codex"
+    cli_args: ["-p"]
+    description: "OpenAI Codex CLI — 擅長快速原型、腳本撰寫"
+
+# --- 本地 LLM Agent ---
+local_agents:
+  qwen:
+    display_name: "Qwen (本地)"
+    base_url: "http://10.0.0.16:11434"
+    model: "qwen3.6:27b"
+    description: "本地 Qwen 3.6 27B — 低成本繁瑣任務、翻譯、總結"
+
+  gemma:
+    display_name: "Gemma (本地)"
+    base_url: "http://10.0.0.34:11437"
+    model: "gemma4:26b-210k-p4"
+    description: "本地 Gemma 4 26B (210k context) — 長文件分析、大量文本處理"
+
+  gpt-oss:
+    display_name: "GPT-OSS (本地)"
+    base_url: "http://10.0.0.34:11439"
+    model: "gpt-oss-20b-local"
+    description: "本地 GPT-OSS 20B — 通用任務、草稿撰寫"
+
+# --- 系統設定 ---
+system:
+  max_history: 50
+  cli_timeout: 120
+  workspace: "~/projects"

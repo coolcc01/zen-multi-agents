@@ -1,0 +1,47 @@
+# Python Standard
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# Mac OS
+.DS_Store
+
+# IDEs
+.vscode/
+.idea/
+
+# Project Specific (Do not commit history or temporary test files)
+data/history.json
+data/*.db
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.pdf
+scratch/
+test_image.jpg
+headline.jpg
+breaking_news.png
