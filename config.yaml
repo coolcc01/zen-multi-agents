@@ -5,11 +5,14 @@
 # --- Router / 管家設定 ---
 router:
   primary:
+    base_url: "http://10.0.0.34:11439"
+    model: "gpt-oss-20b-local"
+    api_type: "openai"
+  fallback:
     base_url: "http://10.0.0.16:11434"
     model: "qwen3.6:27b"
-  fallback:
-    base_url: "http://10.0.0.34:11437"
-    model: "gemma4:26b-210k-p4"
+    api_type: "ollama"
+  request_timeout: 6.0
   temperature: 0.1
 
 # --- CLI Agent 定義（雲端工具）---
@@ -29,31 +32,34 @@ agents:
   codex:
     display_name: "Codex"
     cli_command: "codex"
-    cli_args: ["-p"]
-    description: "OpenAI Codex CLI — 擅長快速原型、腳本撰寫"
+    cli_args: ["exec"]
+    resume_id: ""
+    description: "OpenAI Codex CLI — coding, review, repository operations"
 
 # --- 本地 LLM Agent ---
 local_agents:
   qwen:
-    display_name: "Qwen (本地)"
+    display_name: "Qwen (Local)"
     base_url: "http://10.0.0.16:11434"
     model: "qwen3.6:27b"
-    description: "本地 Qwen 3.6 27B — 低成本繁瑣任務、翻譯、總結"
+    description: "Local Qwen 3.6 27B — low-cost summarization, translation, routine reasoning"
 
   gemma:
-    display_name: "Gemma (本地)"
+    display_name: "Gemma 4 (Local)"
     base_url: "http://10.0.0.34:11437"
     model: "gemma4:26b-210k-p4"
-    description: "本地 Gemma 4 26B (210k context) — 長文件分析、大量文本處理"
+    description: "Local Gemma 4 26B — long-context reading and text analysis"
 
   gpt-oss:
-    display_name: "GPT-OSS (本地)"
+    display_name: "GPT-OSS 20B (Local)"
     base_url: "http://10.0.0.34:11439"
     model: "gpt-oss-20b-local"
-    description: "本地 GPT-OSS 20B — 通用任務、草稿撰寫"
+    description: "Local GPT-OSS 20B — local worker with observed tool-calling support"
 
 # --- 系統設定 ---
 system:
   max_history: 50
+  queue_max_steps: 20
+  handoff_context_messages: 8
   cli_timeout: 120
   workspace: "~/projects"

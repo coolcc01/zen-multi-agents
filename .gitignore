@@ -25,6 +25,8 @@ venv/
 .venv/
 env/
 .env/
+.env
+.env.*
 
 # Mac OS
 .DS_Store

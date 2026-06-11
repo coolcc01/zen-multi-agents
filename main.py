@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from agents.codex_agent import CodexAgent
 from agents.gemini_agent import GeminiAgent
 from agents.local_llm_agent import LocalLLMAgent
 from core.router import Router
-from core.state import ConversationState, Message, MessageType
+from core.state import ConversationState, Message, MessageType, TaskItem
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import HTML
@@ -90,6 +91,8 @@ class MultiAgentApp:
         self.state = ConversationState()
         self.agents: dict[str, ClaudeAgent | GeminiAgent | CodexAgent | LocalLLMAgent] = {}
         self.router: Router | None = None
+        self.queue_max_steps = self.config.get("system", {}).get("queue_max_steps", 20)
+        self.handoff_context_messages = self.config.get("system", {}).get("handoff_context_messages", 8)
 
     # ------------------------------------------------------------------
     # Setup
@@ -121,7 +124,15 @@ class MultiAgentApp:
 
         for name, cls in agent_classes.items():
             if name in agent_configs:
-                agent = cls(workspace=workspace, timeout=timeout)
+                cfg = agent_configs.get(name, {})
+                if cls is CodexAgent:
+                    agent = cls(
+                        workspace=workspace,
+                        timeout=timeout,
+                        resume_id=cfg.get("resume_id"),
+                    )
+                else:
+                    agent = cls(workspace=workspace, timeout=timeout)
                 self.agents[name] = agent
                 available = await agent.is_available()
                 status = "✅ 就緒" if available else "⚠️ CLI 未安裝（將模擬回應）"
@@ -163,6 +174,9 @@ class MultiAgentApp:
             primary_model=primary.get("model", "qwen3.6:27b"),
             fallback_base_url=fallback.get("base_url"),
             fallback_model=fallback.get("model"),
+            primary_api_type=primary.get("api_type", "ollama"),
+            fallback_api_type=fallback.get("api_type", "ollama"),
+            request_timeout=router_cfg.get("request_timeout", 6.0),
             temperature=router_cfg.get("temperature", 0.1),
         )
 
@@ -171,7 +185,9 @@ class MultiAgentApp:
     # ------------------------------------------------------------------
 
     async def process_user_input(self, user_input: str) -> None:
-        """處理使用者輸入：建立 Message → 路由 → 執行 → 顯示結果"""
+        """處理使用者輸入：建立 Message → 路由 → 入列 → drain queue"""
+        explicit_targets = self.router.regex_route(user_input)
+
         # 建立使用者訊息
         msg = Message(
             sender="user",
@@ -181,28 +197,63 @@ class MultiAgentApp:
         )
 
         # 路由
-        targets = await self.router.route(msg)
+        targets = await self.router.route(msg, context_messages=self.state.get_recent(5))
 
         if not targets:
             cprint("router", "🤔 無法判斷該轉給誰。請用 @agent 指定，例如: @claude 你好")
             return
 
         msg.recipients = targets
+        self.attach_recent_context_if_needed(msg, explicit_targets)
         self.state.add_message(msg)
 
         target_names = ", ".join(targets)
         cprint("router", f"→ 轉發給 {target_names}")
 
-        # 依序呼叫目標 Agent（未來可改為並行）
-        for target_name in targets:
-            agent = self.agents.get(target_name)
-            if not agent:
-                cprint("system", f"❌ Agent '{target_name}' 不存在", dim=True)
-                continue
+        queued = self.state.enqueue_message(msg, targets)
+        cprint("system", f"  ↳ [queue] 已建立 {len(queued)} 個待辦任務", dim=True)
+        await self.drain_task_queue()
 
+    async def drain_task_queue(self) -> None:
+        """執行 queue 中的任務，並處理 agent 回覆中的明確 @mention 接力。"""
+        steps = 0
+        while steps < self.queue_max_steps:
+            queued_tasks = self.state.get_queued_tasks()
+            if not queued_tasks:
+                return
+
+            task = queued_tasks[0]
+            await self.process_task(task)
+            steps += 1
+
+        remaining = len(self.state.get_queued_tasks())
+        if remaining:
+            cprint(
+                "system",
+                f"⚠️ 已達本輪 queue_max_steps={self.queue_max_steps}，仍有 {remaining} 個任務待處理。再次輸入訊息時會繼續 drain。",
+            )
+
+    async def process_task(self, task: TaskItem) -> None:
+        """執行單一 queue task。"""
+        msg = self.state.get_message(task.message_id)
+        if msg is None:
+            self.state.mark_task_error(task, f"message_id not found: {task.message_id}")
+            cprint("system", f"❌ Queue 任務找不到訊息: {task.message_id}", dim=True)
+            return
+
+        agent = self.agents.get(task.target_agent)
+        if not agent:
+            self.state.mark_task_error(task, f"agent not found: {task.target_agent}")
+            cprint("system", f"❌ Agent '{task.target_agent}' 不存在", dim=True)
+            return
+
+        self.state.mark_task_running(task)
+
+        try:
             # 取得該 Agent 專屬的對話歷史 (這會自動將這些訊息標記為已讀)
             history = self.state.get_messages_for(agent.name)
-            cprint("system", f"  ↳ [狀態] 讀取了 {len(history)} 條歷史訊息", dim=True)
+            history = self.merge_message_context(agent.name, msg, history)
+            cprint("system", f"  ↳ [queue:{task.task_id}] {agent.name} 讀取 {len(history)} 條歷史訊息", dim=True)
 
             if isinstance(agent, LocalLLMAgent):
                 # 本地 LLM → 直接呼叫 API
@@ -220,10 +271,133 @@ class MultiAgentApp:
                 cprint(agent.name, "思考中...", dim=True)
                 reply = await agent.handle_message(msg, history=history, global_state=self.state)
 
+            relay_targets = self.get_explicit_relay_targets(reply)
+            if relay_targets:
+                reply.recipients = sorted(set(reply.recipients) | set(relay_targets))
+
             self.state.add_message(reply)
+            self.state.mark_task_done(task, reply_id=reply.msg_id)
+
+            if relay_targets:
+                relay_tasks = self.state.enqueue_message(reply, relay_targets)
+                relay_names = ", ".join(t.target_agent for t in relay_tasks)
+                cprint("router", f"↪ 回覆內偵測到明確接力: {relay_names}", dim=True)
+
             console.print()
             cprint(reply.sender, reply.content, is_markdown=True)
             console.print()
+
+        except Exception as e:
+            logger.error("Queue 任務執行失敗", exc_info=True)
+            self.state.mark_task_error(task, str(e))
+            cprint("system", f"❌ 任務 {task.task_id} 執行失敗: {e}")
+
+    def get_explicit_relay_targets(self, reply: Message) -> list[str]:
+        """只把 agent 回覆中明確指派的 @agent 作為下一棒，避免純提及造成誤接力。"""
+        if not self.router:
+            return []
+        relay_text = "\n".join(self.get_relay_directive_lines(reply.content))
+        targets = self.router.regex_route(relay_text)
+        return [target for target in targets if target != reply.sender]
+
+    def get_relay_directive_lines(self, content: str) -> list[str]:
+        """取出真正像接力指令的行，忽略引用、程式碼、否定句與純說明。"""
+        request_before_mention = (
+            "請", "讓", "交給", "麻煩", "拜託", "請你", "請協助",
+            "please", "ask", "have",
+        )
+        request_after_mention = (
+            "請", "麻煩", "幫", "協助", "接手", "補充", "回覆", "參與", "加入", "討論",
+            "review", "check", "continue", "join", "handoff", "take over", "respond",
+        )
+        negative_words = (
+            "不要", "不用", "無需", "不需要", "不要再", "不是", "避免",
+            "do not", "don't", "no need", "should not", "avoid",
+        )
+
+        lines = []
+        in_code_block = False
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if line.startswith("```"):
+                in_code_block = not in_code_block
+                continue
+            if in_code_block or not line or line.startswith(">"):
+                continue
+            line_for_matching = re.sub(r"`[^`]*`", "", line)
+            if "@" not in line_for_matching:
+                continue
+
+            lowered = line_for_matching.lower()
+            if any(word in lowered for word in negative_words):
+                continue
+
+            mention_pattern = r"@[a-zA-Z0-9_-]+"
+            before_pattern = (
+                r"(" + "|".join(re.escape(word) for word in request_before_mention) + r")"
+                r"[^@\n]{0,12}" + mention_pattern
+            )
+            after_pattern = (
+                mention_pattern + r"[\s:：,，]{0,4}"
+                r"(" + "|".join(re.escape(word) for word in request_after_mention) + r")"
+            )
+            if re.search(before_pattern, line_for_matching, flags=re.IGNORECASE) or re.search(
+                after_pattern, line_for_matching, flags=re.IGNORECASE
+            ):
+                lines.append(line_for_matching)
+
+        return lines
+
+    def attach_recent_context_if_needed(self, msg: Message, explicit_targets: list[str]) -> None:
+        """在語意接力或明確要求根據前文時，附上 bounded recent context。"""
+        if self.handoff_context_messages <= 0:
+            return
+
+        context_hint = re.search(
+            r"(剛才|前文|之前|上述|上一段|接續|加入|根據|previous|above|context|discussion|continue)",
+            msg.content,
+            flags=re.IGNORECASE,
+        )
+        should_attach = bool(context_hint)
+        if not should_attach:
+            return
+
+        context_ids = [m.msg_id for m in self.state.get_recent(self.handoff_context_messages)]
+        if context_ids:
+            msg.metadata["context_message_ids"] = context_ids
+
+    def merge_message_context(
+        self, agent_name: str, msg: Message, history: list[Message]
+    ) -> list[Message]:
+        """把 message metadata 指定的上下文併入該 agent 可見歷史，並保持去重。"""
+        context_ids = msg.metadata.get("context_message_ids", [])
+        if not context_ids:
+            return history
+
+        merged = []
+        seen = set()
+        changed = False
+
+        for msg_id in context_ids:
+            context_msg = self.state.get_message(msg_id)
+            if not context_msg or context_msg.msg_id in seen:
+                continue
+            merged.append(context_msg)
+            seen.add(context_msg.msg_id)
+            if context_msg.sender != agent_name and agent_name not in context_msg.read_by:
+                context_msg.read_by.add(agent_name)
+                changed = True
+
+        for item in history:
+            if item.msg_id in seen:
+                continue
+            merged.append(item)
+            seen.add(item.msg_id)
+
+        if changed:
+            self.state.save_to_file()
+
+        return merged
 
     # ------------------------------------------------------------------
     # Commands
@@ -243,6 +417,9 @@ class MultiAgentApp:
         if self.router.fallback_model:
             console.print(f"  🧠 Fallback: {self.router.fallback_model} @ {self.router.fallback_base_url}")
         console.print(f"  💬 對話歷史: {len(self.state.messages)} 則訊息")
+        queued_count = len(self.state.get_queued_tasks())
+        active_count = len(self.state.active_tasks)
+        console.print(f"  📬 任務佇列: {queued_count} queued / {active_count} running / {len(self.state.tasks)} total")
         console.print("─" * 50)
 
     def show_history(self, n: int = 10) -> None:

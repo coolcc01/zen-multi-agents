@@ -11,7 +11,7 @@ import asyncio
 import logging
 import shutil
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Optional, Any
 
 from core.state import Message, MessageType
 
@@ -103,6 +103,10 @@ class BaseAgent(ABC):
     # CLI Execution
     # ------------------------------------------------------------------
 
+    def build_cli_command(self, prompt: str) -> list[str]:
+        """組裝 CLI 命令。子類別可覆寫不同工具的參數格式。"""
+        return [self.cli_command] + self.cli_args + [prompt]
+
     async def execute_cli(self, prompt: str) -> str:
         """
         透過 subprocess 呼叫 CLI 工具。
@@ -110,7 +114,7 @@ class BaseAgent(ABC):
         構建指令: {cli_command} {cli_args} "{prompt}"
         擷取 stdout 作為回應。
         """
-        cmd = [self.cli_command] + self.cli_args + [prompt]
+        cmd = self.build_cli_command(prompt)
 
         logger.debug(f"[{self.display_name}] 執行: {' '.join(cmd[:3])}...")
 

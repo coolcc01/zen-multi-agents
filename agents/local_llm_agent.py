@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import logging
 from typing import Optional
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -93,10 +95,12 @@ class LocalLLMAgent(BaseAgent):
         from core.tools import AVAILABLE_TOOLS, execute_tool
         
         logger.info(f"[{self.display_name}] 處理訊息: {message.content[:60]}...")
+        now = datetime.now(ZoneInfo("Asia/Taipei"))
         
         # 1. 構建初始對話上下文
         system_instruction = (
             f"你是多智能體協作系統中的 Agent '{self.name}' ({self.display_name})。\n"
+            f"目前日期時間是 {now:%Y-%m-%d %H:%M:%S %Z}。處理即時或日期敏感問題時，必須以這個時間為基準判斷過去/現在/未來。\n"
             f"請只以你自己的身分 ({self.name}) 回答。絕對不要模擬、起草、或代替其他 Agent 的回覆或動作。\n"
             "請閱讀對話歷史，並在其他 Agent 已完成的進度之上接續回答或執行你的任務。\n"
             "重要提醒：如果您發現使用者詢問的內容 (例如某位 Agent 剛說過的話) 不在你的對話歷史中，請主動呼叫 `read_chat_history` 工具去系統記憶庫查詢。"
